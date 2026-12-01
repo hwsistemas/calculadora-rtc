@@ -1,0 +1,240 @@
+name: Build, Push e Deploy (Coolify)
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    paths:
+      - "submodules/**"
+      - "upstream-versions.env"
+      - "Dockerfile"
+      - "docker/**"
+      - "scripts/smoke-test.sh"
+      - ".github/workflows/build-and-deploy.yml"
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Tag da imagem Docker (opcional; se vazio, calcula de upstream-versions.env)"
+        required: false
+        type: string
+
+concurrency:
+  group: build-and-deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-smoke-test:
+    name: Build Docker, Smoke Test e Push
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    outputs:
+      image_tag: ${{ steps.meta.outputs.image_tag }}
+      image_name: ${{ steps.meta.outputs.image_name }}
+
+    steps:
+      - name: Checkout com submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Calcular tag imutável da imagem
+        id: meta
+        env:
+          INPUT_TAG: ${{ github.event.inputs.image_tag }}
+          VAR_IMAGE: ${{ vars.DOCKERHUB_IMAGE }}
+        run: |
+          set -euo pipefail
+          # shellcheck source=/dev/null
+          source upstream-versions.env
+
+          IMAGE_NAME="${VAR_IMAGE:-hwsistemas/calculadora-rtc}"
+          SHORT_SHA="${GITHUB_SHA::7}"
+
+          if [ -n "$INPUT_TAG" ]; then
+            IMAGE_TAG="$INPUT_TAG"
+          else
+            BASE_TAG="rr-${REGIME_REGULAR_TAG}_sn-${SIMPLES_NACIONAL_TAG}"
+            if git rev-parse -q --verify "refs/tags/${BASE_TAG}" >/dev/null; then
+              TAG_COMMIT="$(git rev-list -n 1 "refs/tags/${BASE_TAG}")"
+              if [ "$TAG_COMMIT" = "$GITHUB_SHA" ]; then
+                IMAGE_TAG="$BASE_TAG"
+              else
+                IMAGE_TAG="${BASE_TAG}-${SHORT_SHA}"
+              fi
+            else
+              IMAGE_TAG="$BASE_TAG"
+            fi
+          fi
+
+          echo "rr_tag=${REGIME_REGULAR_TAG}" >> "$GITHUB_OUTPUT"
+          echo "sn_tag=${SIMPLES_NACIONAL_TAG}" >> "$GITHUB_OUTPUT"
+          echo "image_tag=${IMAGE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "image_name=${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Imagem alvo: ${IMAGE_NAME}:${IMAGE_TAG}"
+
+      - name: Configurar Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build da imagem unificada
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          load: true
+          push: false
+          tags: calculadora-rtc:ci
+          build-args: |
+            REGIME_REGULAR_TAG=${{ steps.meta.outputs.rr_tag }}
+            SIMPLES_NACIONAL_TAG=${{ steps.meta.outputs.sn_tag }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Executar Smoke Test no container
+        run: |
+          set -euo pipefail
+          docker run -d --name smoke-rtc \
+            -p 8080:8080 \
+            -p 8082:8082 \
+            -p 9101:9101 \
+            -p 9103:9103 \
+            calculadora-rtc:ci
+
+          if ! bash scripts/smoke-test.sh; then
+            echo "=== Logs do container ==="
+            docker logs smoke-rtc || true
+            exit 1
+          fi
+
+      - name: Limpar container de smoke test
+        if: always()
+        run: docker rm -f smoke-rtc >/dev/null 2>&1 || true
+
+      - name: Validar configuração do Docker Hub
+        if: github.event_name != 'pull_request'
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKERHUB_IMAGE: ${{ steps.meta.outputs.image_name }}
+        run: |
+          for var_name in DOCKERHUB_USERNAME DOCKERHUB_TOKEN DOCKERHUB_IMAGE; do
+            if [ -z "${!var_name:-}" ]; then
+              echo "ERRO: secret/variável obrigatório não configurado: $var_name" >&2
+              exit 1
+            fi
+          done
+
+      - name: Login no Docker Hub
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Publicar imagem no Docker Hub privado
+        if: github.event_name != 'pull_request'
+        env:
+          IMAGE_NAME: ${{ steps.meta.outputs.image_name }}
+          IMAGE_TAG: ${{ steps.meta.outputs.image_tag }}
+        run: |
+          set -euo pipefail
+          docker tag calculadora-rtc:ci "${IMAGE_NAME}:${IMAGE_TAG}"
+          docker tag calculadora-rtc:ci "${IMAGE_NAME}:latest"
+          docker push "${IMAGE_NAME}:${IMAGE_TAG}"
+          docker push "${IMAGE_NAME}:latest"
+
+      - name: Criar e publicar Git tag de versão
+        if: github.event_name != 'pull_request'
+        env:
+          IMAGE_TAG: ${{ steps.meta.outputs.image_tag }}
+        run: |
+          set -euo pipefail
+          if ! git rev-parse -q --verify "refs/tags/${IMAGE_TAG}" >/dev/null; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "$IMAGE_TAG" -m "Release $IMAGE_TAG"
+            git push origin "refs/tags/${IMAGE_TAG}"
+          else
+            echo "Git tag ${IMAGE_TAG} já existe."
+          fi
+
+  deploy-staging:
+    name: Deploy Staging (Coolify)
+    needs: build-and-smoke-test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: staging
+
+    steps:
+      - name: Atualizar tag e disparar deploy em Staging no Coolify
+        env:
+          COOLIFY_BASE_URL: ${{ vars.COOLIFY_BASE_URL }}
+          COOLIFY_API_TOKEN: ${{ secrets.COOLIFY_API_TOKEN }}
+          COOLIFY_APP_UUID: ${{ vars.COOLIFY_APP_UUID }}
+          IMAGE_TAG: ${{ needs.build-and-smoke-test.outputs.image_tag }}
+        run: |
+          set -euo pipefail
+          for var_name in COOLIFY_BASE_URL COOLIFY_API_TOKEN COOLIFY_APP_UUID IMAGE_TAG; do
+            if [ -z "${!var_name:-}" ]; then
+              echo "ERRO: variável/secret obrigatório ausente para Staging: $var_name" >&2
+              exit 1
+            fi
+          done
+
+          BASE_URL="${COOLIFY_BASE_URL%/}"
+
+          echo "Atualizando tag da imagem em Staging para: ${IMAGE_TAG}"
+          curl -fsS -X PATCH "${BASE_URL}/api/v1/applications/${COOLIFY_APP_UUID}" \
+            -H "Authorization: Bearer ${COOLIFY_API_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d "{\"docker_registry_image_tag\": \"${IMAGE_TAG}\"}"
+
+          echo ""
+          echo "Disparando deploy em Staging..."
+          curl -fsS -X POST "${BASE_URL}/api/v1/deploy" \
+            -H "Authorization: Bearer ${COOLIFY_API_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d "{\"uuid\": \"${COOLIFY_APP_UUID}\", \"force\": true}"
+
+  deploy-production:
+    name: Deploy Produção (Coolify)
+    needs: [build-and-smoke-test, deploy-staging]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+
+    steps:
+      - name: Atualizar tag e disparar deploy em Produção no Coolify
+        env:
+          COOLIFY_BASE_URL: ${{ vars.COOLIFY_BASE_URL }}
+          COOLIFY_API_TOKEN: ${{ secrets.COOLIFY_API_TOKEN }}
+          COOLIFY_APP_UUID: ${{ vars.COOLIFY_APP_UUID }}
+          IMAGE_TAG: ${{ needs.build-and-smoke-test.outputs.image_tag }}
+        run: |
+          set -euo pipefail
+          for var_name in COOLIFY_BASE_URL COOLIFY_API_TOKEN COOLIFY_APP_UUID IMAGE_TAG; do
+            if [ -z "${!var_name:-}" ]; then
+              echo "ERRO: variável/secret obrigatório ausente para Produção: $var_name" >&2
+              exit 1
+            fi
+          done
+
+          BASE_URL="${COOLIFY_BASE_URL%/}"
+
+          echo "Promovendo imagem para Produção: ${IMAGE_TAG}"
+          curl -fsS -X PATCH "${BASE_URL}/api/v1/applications/${COOLIFY_APP_UUID}" \
+            -H "Authorization: Bearer ${COOLIFY_API_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d "{\"docker_registry_image_tag\": \"${IMAGE_TAG}\"}"
+
+          echo ""
+          echo "Disparando deploy em Produção..."
+          curl -fsS -X POST "${BASE_URL}/api/v1/deploy" \
+            -H "Authorization: Bearer ${COOLIFY_API_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d "{\"uuid\": \"${COOLIFY_APP_UUID}\", \"force\": true}"

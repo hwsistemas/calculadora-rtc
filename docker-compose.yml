@@ -1,0 +1,21 @@
+services:
+  calculadora-rtc:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: calculadora-rtc
+    ports:
+      - "8080:8080"
+      - "8082:8082"
+      - "9101:9101"
+      - "9103:9103"
+    environment:
+      SPRING_PROFILES_ACTIVE: offline
+      REGIME_REGULAR_JAVA_OPTS: "-XX:MaxRAMPercentage=45 -Djava.net.preferIPv4Stack=true"
+      SIMPLES_NACIONAL_JAVA_OPTS: "-XX:MaxRAMPercentage=35 -Djava.net.preferIPv4Stack=true"
+    # Recomenda-se reservar ao menos 1536m-2g de RAM ao definir limites no Coolify/Docker:
+    # deploy:
+    #   resources:
+    #     limits:
+    #       memory: 2g
+    restart: unless-stopped

@@ -1,0 +1,10 @@
+.git
+**/.git
+.github
+README.md
+docker-compose.yml
+scripts
+**/target
+.idea
+.vscode
+*.log

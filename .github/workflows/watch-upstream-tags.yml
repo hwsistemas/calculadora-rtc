@@ -1,0 +1,117 @@
+name: Monitorar Tags Upstream (Receita Federal)
+
+on:
+  schedule:
+    - cron: "0 * * * *" # A cada 1 hora
+  workflow_dispatch:
+
+concurrency:
+  group: watch-upstream-tags
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  watch:
+    name: Verificar novas tags ou SHAs alterados
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout do repositório com submodules
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.PR_AUTOMATION_TOKEN || github.token }}
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Verificar tags upstream
+        id: check
+        run: bash scripts/check-upstream-tags.sh --github-output "$GITHUB_OUTPUT"
+
+      - name: Atualizar submodules e abrir/atualizar PR
+        if: steps.check.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.PR_AUTOMATION_TOKEN || github.token }}
+          RR_OLD_TAG: ${{ steps.check.outputs.rr_old_tag }}
+          RR_OLD_SHA: ${{ steps.check.outputs.rr_old_sha }}
+          RR_TAG: ${{ steps.check.outputs.rr_tag }}
+          RR_SHA: ${{ steps.check.outputs.rr_sha }}
+          RR_CHANGED: ${{ steps.check.outputs.rr_changed }}
+          RR_RETAGGED: ${{ steps.check.outputs.rr_retagged }}
+          SN_OLD_TAG: ${{ steps.check.outputs.sn_old_tag }}
+          SN_OLD_SHA: ${{ steps.check.outputs.sn_old_sha }}
+          SN_TAG: ${{ steps.check.outputs.sn_tag }}
+          SN_SHA: ${{ steps.check.outputs.sn_sha }}
+          SN_CHANGED: ${{ steps.check.outputs.sn_changed }}
+          SN_RETAGGED: ${{ steps.check.outputs.sn_retagged }}
+        run: |
+          set -euo pipefail
+
+          BRANCH="chore/upstream-update"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git checkout -B "$BRANCH"
+
+          if [ "$RR_CHANGED" = "true" ]; then
+            git -C submodules/calculadora-rtc-regime-regular fetch --tags --force origin
+            git -C submodules/calculadora-rtc-regime-regular checkout --detach "$RR_SHA"
+          fi
+
+          if [ "$SN_CHANGED" = "true" ]; then
+            git -C submodules/calculadora-rtc-simples-nacional fetch --tags --force origin
+            git -C submodules/calculadora-rtc-simples-nacional checkout --detach "$SN_SHA"
+          fi
+
+          cat > upstream-versions.env <<EOF
+          REGIME_REGULAR_REPO=https://github.com/ReceitaFederal/calculadora-rtc-regime-regular.git
+          REGIME_REGULAR_TAG=${RR_TAG}
+          REGIME_REGULAR_SHA=${RR_SHA}
+
+          SIMPLES_NACIONAL_REPO=https://github.com/ReceitaFederal/calculadora-rtc-simples-nacional.git
+          SIMPLES_NACIONAL_TAG=${SN_TAG}
+          SIMPLES_NACIONAL_SHA=${SN_SHA}
+          EOF
+
+          git add submodules/ upstream-versions.env
+
+          if git diff --cached --quiet; then
+            echo "Nenhuma diferença para commitar."
+            exit 0
+          fi
+
+          COMMIT_MSG="chore: atualizar submodules (RR ${RR_TAG} / SN ${SN_TAG})"
+          git commit -m "$COMMIT_MSG"
+          git push --force-with-lease origin "$BRANCH"
+
+          {
+            echo "## Atualização de Submodules Upstream (Receita Federal)"
+            echo ""
+            echo "| Projeto | Versão Anterior | Nova Versão | Diff |"
+            echo "|---|---|---|---|"
+            echo "| \`calculadora-rtc-regime-regular\` | \`${RR_OLD_TAG}\` (\`${RR_OLD_SHA:0:8}\`) | \`${RR_TAG}\` (\`${RR_SHA:0:8}\`) | [compare](https://github.com/ReceitaFederal/calculadora-rtc-regime-regular/compare/${RR_OLD_SHA}...${RR_SHA}) |"
+            echo "| \`calculadora-rtc-simples-nacional\` | \`${SN_OLD_TAG}\` (\`${SN_OLD_SHA:0:8}\`) | \`${SN_TAG}\` (\`${SN_SHA:0:8}\`) | [compare](https://github.com/ReceitaFederal/calculadora-rtc-simples-nacional/compare/${SN_OLD_SHA}...${SN_SHA}) |"
+            echo ""
+            if [ "$RR_RETAGGED" = "true" ] || [ "$SN_RETAGGED" = "true" ]; then
+              echo "> [!WARNING]"
+              echo "> **Tag re-apontada detectada (mesmo número de tag com novo SHA de commit):**"
+              [ "$RR_RETAGGED" = "true" ] && echo "> - \`calculadora-rtc-regime-regular\`: tag \`${RR_TAG}\` mudou de \`${RR_OLD_SHA:0:8}\` para \`${RR_SHA:0:8}\`"
+              [ "$SN_RETAGGED" = "true" ] && echo "> - \`calculadora-rtc-simples-nacional\`: tag \`${SN_TAG}\` mudou de \`${SN_OLD_SHA:0:8}\` para \`${SN_SHA:0:8}\`"
+              echo ""
+            fi
+            echo "Ao fazer o merge deste PR em \`main\`, o pipeline \`build-and-deploy.yml\` compilará a imagem unificada, executará os smoke tests, publicará no Docker Hub privado e aguardará aprovação para deploy em **Staging** e **Produção** no Coolify."
+          } > pr-body.md
+
+          PR_TITLE="chore(upstream): atualizar calculadoras (RR ${RR_TAG} / SN ${SN_TAG})"
+          EXISTING_PR="$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
+
+          if [ -n "$EXISTING_PR" ]; then
+            gh pr edit "$EXISTING_PR" --title "$PR_TITLE" --body-file pr-body.md
+            echo "PR #${EXISTING_PR} atualizado."
+          else
+            gh pr create --base main --head "$BRANCH" --title "$PR_TITLE" --body-file pr-body.md
+            echo "Novo PR criado."
+          fi

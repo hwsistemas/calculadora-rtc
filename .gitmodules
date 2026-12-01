@@ -1,0 +1,6 @@
+[submodule "submodules/calculadora-rtc-regime-regular"]
+	path = submodules/calculadora-rtc-regime-regular
+	url = https://github.com/ReceitaFederal/calculadora-rtc-regime-regular.git
+[submodule "submodules/calculadora-rtc-simples-nacional"]
+	path = submodules/calculadora-rtc-simples-nacional
+	url = https://github.com/ReceitaFederal/calculadora-rtc-simples-nacional.git
