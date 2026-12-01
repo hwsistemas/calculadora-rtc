@@ -16,7 +16,7 @@ As versões exatas (tag e commit SHA) em uso ficam registradas em [`upstream-ver
 ## Como Funciona a Automação
 
 1. **Monitoramento de Tags (`watch-upstream-tags.yml`):**
-   - Executa a cada 1 hora (`cron`) ou manualmente (`workflow_dispatch`).
+   - Executa uma vez ao dia (`cron` às 09:00 UTC / 06:00 BRT) ou manualmente (`workflow_dispatch`).
    - Consulta `git ls-remote --tags` nos dois repositórios da Receita Federal via [`scripts/check-upstream-tags.sh`](scripts/check-upstream-tags.sh), comparando **nome da tag e commit SHA** (proteção caso uma tag seja re-apontada após publicada).
    - Quando há atualização, atualiza o(s) submodule(s) e o arquivo `upstream-versions.env` na branch `chore/upstream-update` e abre/atualiza um **Pull Request** para `main`.
 2. **Validação de PR (`build-and-deploy.yml` em `pull_request`):**

@@ -2,7 +2,7 @@ name: Monitorar Tags Upstream (Receita Federal)
 
 on:
   schedule:
-    - cron: "0 * * * *" # A cada 1 hora
+    - cron: "0 9 * * *" # Uma vez por dia às 09:00 UTC (06:00 BRT)
   workflow_dispatch:
 
 concurrency:
