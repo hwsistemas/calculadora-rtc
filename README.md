@@ -20,9 +20,9 @@ As versões exatas (tag e commit SHA) em uso ficam registradas em [`upstream-ver
    - Consulta `git ls-remote --tags` nos dois repositórios da Receita Federal via [`scripts/check-upstream-tags.sh`](scripts/check-upstream-tags.sh), comparando **nome da tag e commit SHA** (proteção caso uma tag seja re-apontada após publicada).
    - Quando há atualização, atualiza o(s) submodule(s) e o arquivo `upstream-versions.env` na branch `chore/upstream-update` e abre/atualiza um **Pull Request** para `main`.
 2. **Validação de PR (`build-and-deploy.yml` em `pull_request`):**
-   - Compila a imagem multi-stage em Java 25 e executa [`scripts/smoke-test.sh`](scripts/smoke-test.sh) (healthchecks `9101`/`9103`, endpoints `/versao` e cálculos reais das duas APIs), sem publicar nem fazer deploy.
+   - Pausa aguardando **Required Reviewers** no environment `build`; após aprovação, compila a imagem multi-stage em Java 25 e executa [`scripts/smoke-test.sh`](scripts/smoke-test.sh) (healthchecks `9101`/`9103`, endpoints `/versao` e cálculos reais das duas APIs), sem publicar nem fazer deploy.
 3. **Publicação e Deploy (`build-and-deploy.yml` após merge em `main`):**
-   - **Stage 1 (`build-and-smoke-test`):** gera a imagem com tag imutável (`rr-<versao>_sn-<versao>`), valida no smoke test, publica no **Docker Hub privado** (`<DOCKERHUB_IMAGE>:<IMAGE_TAG>` e `:latest`) e cria a Git tag correspondente.
+   - **Stage 1 (`build-and-smoke-test`):** pausa aguardando **Required Reviewers** no environment `build`; após aprovação, gera a imagem com tag imutável (`rr-<versao>_sn-<versao>`), valida no smoke test, publica no **Docker Hub privado** (`<DOCKERHUB_IMAGE>:<IMAGE_TAG>` e `:latest`) e cria a Git tag correspondente.
    - **Stage 2 (`deploy-staging`):** pausa aguardando **Required Reviewers** no environment `staging`; após aprovação, atualiza `docker_registry_image_tag` via API v1 do Coolify e dispara o deploy de Staging.
    - **Stage 3 (`deploy-production`):** pausa aguardando **Required Reviewers** no environment `production`; após aprovação, promove **a mesma imagem** validada em Staging para Produção no Coolify.
 
@@ -87,13 +87,16 @@ Em **Settings → Actions → General → Workflow permissions**:
 | `COOLIFY_BASE_URL` | `https://coolify.seudominio.com` | URL base da sua instância Coolify (sem `/api/v1`) |
 
 ### 4. Environments com Aprovação Manual (`Settings → Environments`)
-Crie dois environments (**exatamente com estes nomes**):
+Crie três environments (**exatamente com estes nomes**):
 
-1. **`staging`**
-   - Habilite **Required reviewers** e adicione os aprovadores.
+1. **`build`**
+   - Habilite **Required reviewers**, adicione os aprovadores e clique em **Save protection rules**.
+   - Controla quando a imagem Docker pode ser compilada e publicada (tanto em PRs quanto após merge em `main`). Não precisa de `COOLIFY_APP_UUID`.
+2. **`staging`**
+   - Habilite **Required reviewers**, adicione os aprovadores e clique em **Save protection rules**.
    - Em *Environment variables*, crie `COOLIFY_APP_UUID` com o UUID da aplicação de Staging no Coolify.
-2. **`production`**
-   - Habilite **Required reviewers** e adicione os aprovadores.
+3. **`production`**
+   - Habilite **Required reviewers**, adicione os aprovadores e clique em **Save protection rules**.
    - Em *Environment variables*, crie `COOLIFY_APP_UUID` com o UUID da aplicação de Produção no Coolify.
 
 ---
