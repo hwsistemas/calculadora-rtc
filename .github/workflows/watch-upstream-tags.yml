@@ -4,6 +4,12 @@ on:
   schedule:
     - cron: "0 9 * * *" # Uma vez por dia às 09:00 UTC (06:00 BRT)
   workflow_dispatch:
+    inputs:
+      test_discord:
+        description: "Enviar notificação de teste no Discord (mesmo sem nova tag)"
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: watch-upstream-tags
@@ -32,6 +38,7 @@ jobs:
         run: bash scripts/check-upstream-tags.sh --github-output "$GITHUB_OUTPUT"
 
       - name: Atualizar submodules e abrir/atualizar PR
+        id: pr
         if: steps.check.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ secrets.PR_AUTOMATION_TOKEN || github.token }}
@@ -54,6 +61,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
+          git fetch origin "$BRANCH" 2>/dev/null || true
           git checkout -B "$BRANCH"
 
           if [ "$RR_CHANGED" = "true" ]; then
@@ -80,6 +88,21 @@ jobs:
 
           if git diff --cached --quiet; then
             echo "Nenhuma diferença para commitar."
+            echo "pr_action=unchanged" >> "$GITHUB_OUTPUT"
+            echo "notify=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          EXISTING_PR="$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
+
+          if [ -n "$EXISTING_PR" ] \
+            && git rev-parse -q --verify "refs/remotes/origin/${BRANCH}" >/dev/null \
+            && git diff --cached --quiet "origin/${BRANCH}" -- submodules/ upstream-versions.env; then
+            PR_URL="$(gh pr view "$EXISTING_PR" --json url --jq .url)"
+            echo "PR #${EXISTING_PR} já contém exatamente estas versões; mantendo aberto sem nova notificação."
+            echo "pr_url=${PR_URL}" >> "$GITHUB_OUTPUT"
+            echo "pr_action=unchanged" >> "$GITHUB_OUTPUT"
+            echo "notify=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -102,16 +125,45 @@ jobs:
               [ "$SN_RETAGGED" = "true" ] && echo "> - \`calculadora-rtc-simples-nacional\`: tag \`${SN_TAG}\` mudou de \`${SN_OLD_SHA:0:8}\` para \`${SN_SHA:0:8}\`"
               echo ""
             fi
-            echo "Ao fazer o merge deste PR em \`main\`, o pipeline \`build-and-deploy.yml\` compilará a imagem unificada, executará os smoke tests, publicará no Docker Hub privado e aguardará aprovação para deploy em **Staging** e **Produção** no Coolify."
+            echo "Ao fazer o merge deste PR em \`main\`, o pipeline \`build-and-deploy.yml\` aguardará aprovação manual para **Build → Staging → Produção** no Coolify."
           } > pr-body.md
 
           PR_TITLE="chore(upstream): atualizar calculadoras (RR ${RR_TAG} / SN ${SN_TAG})"
-          EXISTING_PR="$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
 
           if [ -n "$EXISTING_PR" ]; then
             gh pr edit "$EXISTING_PR" --title "$PR_TITLE" --body-file pr-body.md
-            echo "PR #${EXISTING_PR} atualizado."
+            PR_URL="$(gh pr view "$EXISTING_PR" --json url --jq .url)"
+            PR_ACTION="updated"
+            echo "PR #${EXISTING_PR} atualizado: ${PR_URL}"
           else
             gh pr create --base main --head "$BRANCH" --title "$PR_TITLE" --body-file pr-body.md
-            echo "Novo PR criado."
+            PR_URL="$(gh pr view "$BRANCH" --json url --jq .url)"
+            PR_ACTION="created"
+            echo "Novo PR criado: ${PR_URL}"
           fi
+
+          echo "pr_url=${PR_URL}" >> "$GITHUB_OUTPUT"
+          echo "pr_action=${PR_ACTION}" >> "$GITHUB_OUTPUT"
+          echo "notify=true" >> "$GITHUB_OUTPUT"
+
+      - name: Notificar Discord
+        if: (steps.check.outputs.changed == 'true' && steps.pr.outputs.notify == 'true') || (github.event_name == 'workflow_dispatch' && inputs.test_discord == true)
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          TEST_DISCORD: ${{ github.event_name == 'workflow_dispatch' && inputs.test_discord || false }}
+          RR_OLD_TAG: ${{ steps.check.outputs.rr_old_tag }}
+          RR_OLD_SHA: ${{ steps.check.outputs.rr_old_sha }}
+          RR_TAG: ${{ steps.check.outputs.rr_tag }}
+          RR_SHA: ${{ steps.check.outputs.rr_sha }}
+          RR_CHANGED: ${{ steps.check.outputs.rr_changed }}
+          RR_RETAGGED: ${{ steps.check.outputs.rr_retagged }}
+          SN_OLD_TAG: ${{ steps.check.outputs.sn_old_tag }}
+          SN_OLD_SHA: ${{ steps.check.outputs.sn_old_sha }}
+          SN_TAG: ${{ steps.check.outputs.sn_tag }}
+          SN_SHA: ${{ steps.check.outputs.sn_sha }}
+          SN_CHANGED: ${{ steps.check.outputs.sn_changed }}
+          SN_RETAGGED: ${{ steps.check.outputs.sn_retagged }}
+          PR_URL: ${{ steps.pr.outputs.pr_url }}
+          REPO_NAME: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 scripts/notify-discord.py

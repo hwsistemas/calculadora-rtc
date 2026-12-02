@@ -16,9 +16,9 @@ As versões exatas (tag e commit SHA) em uso ficam registradas em [`upstream-ver
 ## Como Funciona a Automação
 
 1. **Monitoramento de Tags (`watch-upstream-tags.yml`):**
-   - Executa uma vez ao dia (`cron` às 09:00 UTC / 06:00 BRT) ou manualmente (`workflow_dispatch`).
+   - Executa uma vez ao dia (`cron` às 09:00 UTC / 06:00 BRT) ou manualmente (`workflow_dispatch`, com opção `test_discord` para testar o webhook).
    - Consulta `git ls-remote --tags` nos dois repositórios da Receita Federal via [`scripts/check-upstream-tags.sh`](scripts/check-upstream-tags.sh), comparando **nome da tag e commit SHA** (proteção caso uma tag seja re-apontada após publicada).
-   - Quando há atualização, atualiza o(s) submodule(s) e o arquivo `upstream-versions.env` na branch `chore/upstream-update` e abre/atualiza um **Pull Request** para `main`.
+   - Quando há atualização, atualiza o(s) submodule(s) e o arquivo `upstream-versions.env` na branch `chore/upstream-update`, abre/atualiza um **Pull Request** para `main` e envia uma notificação para o **Discord** via [`scripts/notify-discord.py`](scripts/notify-discord.py) (evitando reenvios repetidos se o PR da mesma versão já estiver aberto).
 2. **Validação de PR (`build-and-deploy.yml` em `pull_request`):**
    - Pausa aguardando **Required Reviewers** no environment `build`; após aprovação, compila a imagem multi-stage em Java 25 e executa [`scripts/smoke-test.sh`](scripts/smoke-test.sh) (healthchecks `9101`/`9103`, endpoints `/versao` e cálculos reais das duas APIs), sem publicar nem fazer deploy.
 3. **Publicação e Deploy (`build-and-deploy.yml` após merge em `main`):**
@@ -77,6 +77,7 @@ Em **Settings → Actions → General → Workflow permissions**:
 | `DOCKERHUB_USERNAME` | Sim | Usuário do Docker Hub |
 | `DOCKERHUB_TOKEN` | Sim | Access Token do Docker Hub (permissão Read & Write) |
 | `COOLIFY_API_TOKEN` | Sim | API Token do Coolify (permissões de leitura, escrita e deploy) |
+| `DISCORD_WEBHOOK_URL` | Opcional | URL do webhook do Discord para notificação quando `watch-upstream-tags.yml` detectar nova versão |
 | `PR_AUTOMATION_TOKEN` | Opcional | PAT fine-grained (`contents: write`, `pull_requests: write`) caso queira que PRs abertos pelo watcher disparem o check de PR automaticamente |
 
 ### 3. Repository Variables (`Settings → Secrets and variables → Actions → Variables`)
